@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "netops": { "type": "stdio", "command": ".venv/bin/netops-mcp", "args": [] }
+  }
+}

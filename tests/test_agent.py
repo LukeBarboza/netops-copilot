@@ -1,0 +1,125 @@
+"""Agent loop tests with a scripted Claude: no network, no cost."""
+
+import json
+from types import SimpleNamespace as NS
+
+import anthropic
+import httpx2
+import pytest
+from mcp import Client
+
+from netops import cli
+from netops.agent import MAX_STEPS, AgentError, RootCause, investigate
+from netops.server import build_server
+from netops.simulator import GROUND_TRUTH
+
+pytestmark = pytest.mark.anyio
+
+ANSWER = {
+    "root_cause": "site_power_outage",
+    "faulty_device_id": "rtr-site-07",
+    "explanation": "The site lost mains power.",
+    "evidence": ["Power: ON BATTERY"],
+    "recommended_action": "Restore power.",
+    "needs_site_visit": True,
+}
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def reply(stop_reason, *content, model="claude-opus-5-6"):
+    usage = NS(
+        input_tokens=1000,
+        output_tokens=100,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=None,
+    )
+    return NS(stop_reason=stop_reason, content=list(content), usage=usage, model=model)
+
+
+def tool(id, name, **args):
+    return NS(type="tool_use", id=id, name=name, input=args)
+
+
+def answer():
+    return NS(type="text", text=json.dumps(ANSWER))
+
+
+class FakeClaude:
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.requests = []
+        self.beta = NS(messages=NS(create=self._create))
+
+    async def _create(self, **request):
+        self.requests.append(request | {"messages": list(request["messages"])})
+        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+
+async def run(claude):
+    async with Client(build_server()) as mcp:
+        return await investigate("ALM-1004", claude, mcp)
+
+
+async def run_expecting_error(claude, match):
+    # Checked inside the session, which wraps exceptions that cross it in a group.
+    async with Client(build_server()) as mcp:
+        with pytest.raises(AgentError, match=match):
+            await investigate("ALM-1004", claude, mcp)
+
+
+async def test_runs_parallel_tools_and_returns_all_results_in_one_message():
+    claude = FakeClaude(
+        reply(
+            "tool_use",
+            tool("a", "ping_device", device_id="enb-lte-07"),
+            tool("b", "run_diagnostic", device_id="enb-lte-07", command="show logging"),
+        ),
+        reply("end_turn", answer()),
+    )
+    result = await run(claude)
+
+    results = claude.requests[1]["messages"][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["a", "b"]
+    assert [r["is_error"] for r in results] == [False, True]
+    assert "unreachable" in results[1]["content"]
+    assert result.diagnosis.root_cause is RootCause.SITE_POWER_OUTAGE
+    assert (result.usage.requests, result.usage.tool_calls) == (2, 2)
+    assert result.usage.cost_usd == pytest.approx((2000 * 4 + 200 * 20) / 1_000_000)
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal", "schema_enforcement_failed"])
+async def test_never_runs_tools_from_an_interrupted_response(stop):
+    claude = FakeClaude(reply(stop, tool("a", "ping_device", device_id="rtr-core-01")))
+    await run_expecting_error(claude, stop)
+    assert len(claude.requests) == 1
+
+
+async def test_stops_after_the_step_limit():
+    claude = FakeClaude(reply("tool_use", tool("a", "list_alarms")))
+    await run_expecting_error(claude, "No diagnosis")
+    assert len(claude.requests) == MAX_STEPS
+
+
+async def test_cost_is_unknown_when_another_model_answers():
+    result = await run(FakeClaude(reply("end_turn", answer(), model="other-model")))
+    assert result.usage.cost_usd is None
+
+
+def test_every_ground_truth_is_a_known_root_cause():
+    assert set(GROUND_TRUTH.values()) <= set(RootCause)
+
+
+async def test_cli_explains_api_errors_without_a_traceback(monkeypatch, capsys):
+    async def rejected(*args, **kwargs):
+        request = httpx2.Request("POST", "https://example.test")
+        response = httpx2.Response(401, request=request)
+        raise anthropic.AuthenticationError("bad key", response=response, body=None)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "investigate", rejected)
+    assert await cli.run(["ALM-1001"], score=False) == 2
+    assert "Check ANTHROPIC_API_KEY" in capsys.readouterr().err
