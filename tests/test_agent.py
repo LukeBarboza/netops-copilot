@@ -158,7 +158,11 @@ async def test_cli_explains_api_errors_without_a_traceback(monkeypatch, capsys):
 
 @pytest.mark.parametrize(
     ("argv", "function"),
-    [(["diagnose", "ALM-1001"], "diagnose"), (["score", "--max-cost", "1"], "score")],
+    [
+        (["diagnose", "ALM-1001"], "diagnose"),
+        (["score", "--max-cost", "1"], "score"),
+        (["score", "--claude-code", "--set", "hard"], "score"),
+    ],
 )
 def test_commands_reach_their_function(monkeypatch, argv, function):
     async def finished(*args):

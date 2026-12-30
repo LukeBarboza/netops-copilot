@@ -95,7 +95,7 @@ models on the same ground. They do not predict accuracy on a real network.
 ### Results
 
 Claude Opus 5.6, 16 scenarios, 3 runs each, December 2026
-([every run](evals/results/latest.json)):
+([every run](evals/results/basic.json)):
 
 | Metric | Result | 95% interval |
 |---|---|---|

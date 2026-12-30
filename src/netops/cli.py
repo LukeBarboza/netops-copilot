@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import getpass
+import math
 import os
 import sys
 from pathlib import Path
@@ -10,8 +11,10 @@ from pathlib import Path
 import anthropic
 from mcp import Client
 
+from netops import claude_code
 from netops.agent import DEFAULT_MODEL, AgentError, Investigation, investigate
-from netops.evaluation import evaluate, report, save
+from netops.evaluation import Score, evaluate, report, save
+from netops.hard_scenarios import HARD_SCENARIOS
 from netops.proposals import Proposal, ProposalStore
 from netops.retrieval import KnowledgeBase
 from netops.scenarios import SCENARIOS, Scenario
@@ -71,7 +74,29 @@ async def diagnose(alarm_id: str, store: ProposalStore) -> int:
     return 0
 
 
-async def score(repeats: int, max_cost: float, output: Path) -> int:
+async def score(cases: list[Scenario], repeats: int, max_cost: float | None, output: Path) -> int:
+    """Without `max_cost` the runs go through Claude Code, which has no price per run."""
+
+    async def finish(run, budget: float, runner: str) -> int:
+        scores = await evaluate(
+            cases,
+            run,
+            repeats=repeats,
+            max_cost_usd=budget,
+            on_score=lambda s: print(f"  {s.scenario} {mark(s)}", flush=True),
+        )
+        print("\n" + report(scores, repeats * len(cases)))
+        save(output, scores, model=chosen_model(), runner=runner, repeats=repeats)
+        print(f"\nSaved to {output}")
+        return 0
+
+    if max_cost is None:
+
+        async def run_local(case: Scenario, store: ProposalStore) -> Investigation:
+            return await claude_code.investigate(case, store, chosen_model())
+
+        return await finish(run_local, math.inf, "claude-code")
+
     knowledge = KnowledgeBase()
     knowledge.search("warm up")  # Keeps model loading out of the first run's time.
 
@@ -87,17 +112,13 @@ async def score(repeats: int, max_cost: float, output: Path) -> int:
                 failure = AgentError(explain(failure))
             raise failure
 
-        scores = await evaluate(
-            SCENARIOS,
-            run,
-            repeats=repeats,
-            max_cost_usd=max_cost,
-            on_score=lambda s: print(f"  {s.scenario} {'ok' if s.cause_ok else 'WRONG'}"),
-        )
-    print("\n" + report(scores, repeats * len(SCENARIOS)))
-    save(output, scores, model=chosen_model(), repeats=repeats)
-    print(f"\nSaved to {output}")
-    return 0
+        return await finish(run, max_cost, "api")
+
+
+def mark(score: Score) -> str:
+    if score.error:
+        return f"FAILED: {score.error}"
+    return "ok" if score.cause_ok and score.action_ok else "WRONG"
 
 
 def summary(p: Proposal) -> str:
@@ -136,10 +157,13 @@ def main() -> None:
         "diagnose", help="investigate one alarm with Claude (paid API)"
     )
     diagnosing.add_argument("alarm_id", choices=sorted(GROUND_TRUTH))
-    scoring = commands.add_parser("score", help="measure the agent on every scenario (paid API)")
+    scoring = commands.add_parser("score", help="measure the agent on a set of scenarios")
+    scoring.add_argument("--set", choices=["basic", "hard"], default="basic")
     scoring.add_argument("--repeats", type=int, default=3)
-    scoring.add_argument("--max-cost", type=float, required=True, help="stop near this many USD")
-    scoring.add_argument("--output", type=Path, default=Path("evals/results/latest.json"))
+    how = scoring.add_mutually_exclusive_group(required=True)
+    how.add_argument("--max-cost", type=float, help="use the paid API, stop near this many USD")
+    how.add_argument("--claude-code", action="store_true", help="use your Claude Code login")
+    scoring.add_argument("--output", type=Path, help="default: evals/results/<set>.json")
     commands.add_parser("proposals", help="list proposed fixes and what happened to them")
     commands.add_parser("review", help="approve or reject a fix").add_argument("id", type=int)
     args = parser.parse_args()
@@ -149,7 +173,9 @@ def main() -> None:
             case "diagnose":
                 code = asyncio.run(diagnose(args.alarm_id, default_store()))
             case "score":
-                code = asyncio.run(score(args.repeats, args.max_cost, args.output))
+                cases = HARD_SCENARIOS if args.set == "hard" else SCENARIOS
+                output = args.output or Path(f"evals/results/{args.set}.json")
+                code = asyncio.run(score(cases, args.repeats, args.max_cost, output))
             case "proposals":
                 lines = [summary(p) for p in default_store().list()]
                 print("\n".join(lines) or "No proposals yet.")

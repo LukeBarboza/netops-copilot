@@ -18,7 +18,9 @@ from netops.simulator import (
     make_device,
 )
 
-Group = Literal["common", "no_action", "misleading", "undecidable"]
+Group = Literal[
+    "common", "no_action", "misleading", "undecidable", "upstream", "two_faults", "lookalike"
+]
 
 
 @dataclass(frozen=True)

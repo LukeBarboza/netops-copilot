@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS proposals (
 
 class ProposalStore:
     def __init__(self, path: Path, world: World = DEFAULT_WORLD) -> None:
-        self._path = path
+        self.path = path
         self._world = world
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
@@ -134,7 +134,7 @@ class ProposalStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self._path)
+        db = sqlite3.connect(self.path)
         db.row_factory = lambda cursor, row: {
             column[0]: value for column, value in zip(cursor.description, row, strict=True)
         }

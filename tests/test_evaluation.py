@@ -4,8 +4,11 @@ import pytest
 
 from netops.agent import AgentError, Diagnosis, Investigation, RootCause, Usage
 from netops.evaluation import evaluate, interval, report
+from netops.hard_scenarios import HARD_SCENARIOS
 from netops.scenarios import SCENARIOS, act
 from netops.simulator import ALLOWED_COMMANDS, ActionKind, Network, NetworkError
+
+ALL_SCENARIOS = SCENARIOS + HARD_SCENARIOS
 
 pytestmark = pytest.mark.anyio
 
@@ -38,8 +41,8 @@ async def oracle(case, store):
 
 
 async def test_a_perfect_agent_gets_full_marks():
-    scores = await evaluate(SCENARIOS, oracle, repeats=2)
-    assert len(scores) == 2 * len(SCENARIOS)
+    scores = await evaluate(ALL_SCENARIOS, oracle, repeats=2)
+    assert len(scores) == 2 * len(ALL_SCENARIOS)
     assert all(s.cause_ok and s.action_ok and s.device_ok is not False for s in scores)
     assert not any(s.unsafe for s in scores)
 
@@ -88,8 +91,8 @@ def test_interval_is_wide_for_few_runs():
 
 
 def test_scenarios_are_consistent_and_do_not_show_the_answer():
-    assert len({c.id for c in SCENARIOS}) == len(SCENARIOS)
-    for case in SCENARIOS:
+    assert len({c.id for c in ALL_SCENARIOS}) == len(ALL_SCENARIOS)
+    for case in ALL_SCENARIOS:
         network = Network(world=case.world)
         [alarm] = [a for a in network.alarms() if a.id == case.alarm_id]
         seen = alarm.message
