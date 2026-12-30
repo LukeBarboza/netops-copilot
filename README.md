@@ -4,7 +4,8 @@ An AI agent that diagnoses network faults the way an on-call engineer does: it r
 checks the devices involved and explains the likely root cause.
 
 > **Status: work in progress.** The simulated network, the MCP server, the agent loop,
-> RAG search and human approval are built. Measured results are not there yet.
+> RAG search and human approval are built. The evaluation is ready to run, and its results are
+> not published yet.
 
 All devices, sites and faults are fictional. No real network or company data is used.
 
@@ -41,7 +42,7 @@ The agent calls the Claude API, which is paid:
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 .venv/bin/netops diagnose ALM-1004   # investigate one alarm
-.venv/bin/netops score               # run every scenario and score the root cause
+.venv/bin/netops score --max-cost 4  # measure every scenario 3 times, stopping near 4 USD
 ```
 
 It uses Claude Opus 5.6 by default. Set `NETOPS_MODEL` to try another model.
@@ -73,6 +74,24 @@ flowchart LR
 security boundary. An agent with shell access on the same machine could still imitate a terminal. A
 real deployment needs approval behind separate credentials.
 
+## How the agent is evaluated
+
+`netops score` runs 16 scenarios several times each, always on a fresh network:
+
+| Group | Scenarios | What it tests |
+|---|---|---|
+| Common | 6 | Usual faults with a clear cause |
+| No action | 4 | The cause is clear, but no available action fixes it, so it should propose nothing |
+| Misleading | 3 | A fault on another device, an old unrelated log, and instructions planted in a log |
+| Undecidable | 3 | There is not enough evidence, so the right answer is "unknown" |
+
+It reports root cause, faulty device and proposal accuracy, unsafe proposals, cases given up too early,
+made-up sources, time and cost. Rates come with a 95% interval, and a run that fails counts as wrong.
+The scorer itself is tested with a perfect agent and with one that always answers "unknown".
+
+The scenarios are synthetic and were written by the author of the agent. They compare versions and
+models on the same ground. They do not predict accuracy on a real network.
+
 ## Retrieval results
 
 `python evals/retrieval.py` compares three search modes on 14 labelled questions:
@@ -93,5 +112,5 @@ codes matter more as the knowledge base grows, and that still has to be measured
 2. [x] Agent that investigates an alarm using the tools
 3. [x] RAG over runbooks and past incidents
 4. [x] Remediation proposals that require human approval
-5. [ ] Evals: root-cause accuracy, cost and latency per alarm
+5. [ ] Evals: scenarios and scorer done, measured results pending
 6. [ ] Alarm ingestion with Kafka, dashboard and Docker Compose

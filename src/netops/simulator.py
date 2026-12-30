@@ -53,7 +53,7 @@ class ActionKind(StrEnum):
     SEND_TECHNICIAN = "send_technician"
 
 
-class Action(BaseModel):
+class Action(BaseModel, frozen=True):
     kind: ActionKind
     device_id: str
     target: str | None = Field(
@@ -100,7 +100,7 @@ _HEALTHY = {
 }
 
 
-def _device(id, kind, site, ip, uplink=None, loss=0, latency=4.0, **outputs) -> SimulatedDevice:
+def make_device(id, kind, site, ip, uplink=None, loss=0, latency=4.0, **outputs) -> SimulatedDevice:
     changed = {key.replace("_", " "): text for key, text in outputs.items()}
     return SimulatedDevice(
         info=Device(id=id, kind=kind, site=site, ip=ip, uplink=uplink),
@@ -112,7 +112,7 @@ def _device(id, kind, site, ip, uplink=None, loss=0, latency=4.0, **outputs) -> 
 
 # 192.0.2.0/24 is reserved for documentation (RFC 5737).
 _DEVICES = [
-    _device(
+    make_device(
         "rtr-core-01",
         "router",
         "north-hub",
@@ -120,7 +120,7 @@ _DEVICES = [
         show_bgp_summary="Neighbor 192.0.2.3 (rtr-edge-03) state Idle, last reset 00:14:02",
         show_logging="%BGP-5-ADJCHANGE: neighbor 192.0.2.3 Down",
     ),
-    _device(
+    make_device(
         "rtr-edge-03",
         "router",
         "east-pop",
@@ -133,7 +133,7 @@ _DEVICES = [
             "%TCP-6-BADAUTH: Invalid MD5 digest from 192.0.2.1:179 to 192.0.2.3"
         ),
     ),
-    _device(
+    make_device(
         "sw-dist-02",
         "switch",
         "north-hub",
@@ -152,7 +152,7 @@ _DEVICES = [
             "%STORM_CONTROL-3-FILTERED: Broadcast storm detected on Gi0/7"
         ),
     ),
-    _device(
+    make_device(
         "sw-access-12",
         "switch",
         "west-site",
@@ -164,7 +164,7 @@ _DEVICES = [
         ),
         show_logging="%LINK-3-UPDOWN: Interface Gi0/1, changed state to down (x37)",
     ),
-    _device(
+    make_device(
         "rtr-site-07",
         "router",
         "hill-site",
@@ -175,7 +175,7 @@ _DEVICES = [
         show_logging="%PWR-2-MAINS_FAIL: Mains input lost, running on battery",
         show_interfaces="Gi0/2 (to enb-lte-07) down/down",
     ),
-    _device("enb-lte-07", "lte", "hill-site", "192.0.2.7", uplink="rtr-site-07", loss=100),
+    make_device("enb-lte-07", "lte", "hill-site", "192.0.2.7", uplink="rtr-site-07", loss=100),
 ]
 
 _ALARMS = [
@@ -213,6 +213,16 @@ GROUND_TRUTH = {
 }
 
 
+@dataclass(frozen=True)
+class World:
+    """The devices and alarms of one simulated network."""
+
+    devices: Sequence[SimulatedDevice]
+    alarms: Sequence[Alarm]
+
+
+DEFAULT_WORLD = World(_DEVICES, _ALARMS)
+
 _LOOP_PORTS = {"Gi0/3", "Gi0/7"}
 _BGP_PEERS = {"rtr-core-01", "rtr-edge-03"}
 
@@ -220,8 +230,9 @@ _BGP_PEERS = {"rtr-core-01", "rtr-edge-03"}
 class Network:
     """The network after `applied` actions. Building it twice gives the same state."""
 
-    def __init__(self, applied: Sequence[Action] = ()) -> None:
-        self._devices = {device.info.id: device for device in _DEVICES}
+    def __init__(self, applied: Sequence[Action] = (), world: World = DEFAULT_WORLD) -> None:
+        self._devices = {device.info.id: device for device in world.devices}
+        self._alarms = world.alarms
         self._cleared: set[str] = set()
         for action in applied:
             self._apply(action)
@@ -229,7 +240,7 @@ class Network:
     def alarms(self, severity: Severity | None = None) -> list[Alarm]:
         return [
             alarm
-            for alarm in _ALARMS
+            for alarm in self._alarms
             if alarm.id not in self._cleared and severity in (None, alarm.severity)
         ]
 

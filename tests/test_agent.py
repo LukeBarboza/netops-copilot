@@ -152,5 +152,5 @@ async def test_cli_explains_api_errors_without_a_traceback(monkeypatch, capsys):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(cli, "investigate", rejected)
-    assert await cli.run(["ALM-1001"], default_store(), score=False) == 2
+    assert await cli.diagnose("ALM-1001", default_store()) == 2
     assert "Check ANTHROPIC_API_KEY" in capsys.readouterr().err

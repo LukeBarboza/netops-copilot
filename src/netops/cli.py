@@ -5,14 +5,16 @@ import asyncio
 import getpass
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import anthropic
 from mcp import Client
 
 from netops.agent import DEFAULT_MODEL, AgentError, Investigation, investigate
+from netops.evaluation import evaluate, report, save
 from netops.proposals import Proposal, ProposalStore
+from netops.retrieval import KnowledgeBase
+from netops.scenarios import SCENARIOS, Scenario
 from netops.server import build_server, default_store
 from netops.simulator import GROUND_TRUTH, NetworkError
 
@@ -44,31 +46,57 @@ def explain(error: anthropic.AnthropicError) -> str:
     return f"Claude client error: {error}"
 
 
-async def run(alarm_ids: list[str], store: ProposalStore, score: bool) -> int:
-    model = os.environ.get("NETOPS_MODEL", DEFAULT_MODEL)
-    correct = 0
+def chosen_model() -> str:
+    return os.environ.get("NETOPS_MODEL", DEFAULT_MODEL)
+
+
+async def diagnose(alarm_id: str, store: ProposalStore) -> int:
     async with anthropic.AsyncAnthropic() as claude, Client(build_server(store)) as mcp:
-        for alarm_id in alarm_ids:
-            try:
-                result = await investigate(
-                    alarm_id,
-                    claude,
-                    mcp,
-                    model=model,
-                    on_tool_call=lambda name, args: print(f"  > {name} {args}"),
-                )
-            except AgentError as error:
-                print(f"\n{alarm_id}: failed. {error}", file=sys.stderr)
-                continue
-            except anthropic.AnthropicError as error:
-                # Handled here because the MCP session wraps whatever crosses it in a group.
-                print(explain(error), file=sys.stderr)
-                return 2
-            show(alarm_id, result)
-            correct += result.diagnosis.root_cause == GROUND_TRUTH[alarm_id]
-    if score:
-        print(f"\nRoot cause correct: {correct}/{len(alarm_ids)}")
-        return 0 if correct == len(alarm_ids) else 1
+        # Handled inside, because the MCP session wraps whatever crosses it in a group.
+        try:
+            result = await investigate(
+                alarm_id,
+                claude,
+                mcp,
+                model=chosen_model(),
+                on_tool_call=lambda name, args: print(f"  > {name} {args}"),
+            )
+        except AgentError as error:
+            print(f"\n{alarm_id}: failed. {error}", file=sys.stderr)
+            return 1
+        except anthropic.AnthropicError as error:
+            print(explain(error), file=sys.stderr)
+            return 2
+    show(alarm_id, result)
+    return 0
+
+
+async def score(repeats: int, max_cost: float, output: Path) -> int:
+    knowledge = KnowledgeBase()
+    knowledge.search("warm up")  # Keeps model loading out of the first run's time.
+
+    async with anthropic.AsyncAnthropic() as claude:
+
+        async def run(case: Scenario, store: ProposalStore) -> Investigation:
+            async with Client(build_server(store, knowledge)) as mcp:
+                try:
+                    return await investigate(case.alarm_id, claude, mcp, model=chosen_model())
+                except (AgentError, anthropic.AnthropicError) as error:
+                    failure = error
+            if isinstance(failure, anthropic.AnthropicError):
+                failure = AgentError(explain(failure))
+            raise failure
+
+        scores = await evaluate(
+            SCENARIOS,
+            run,
+            repeats=repeats,
+            max_cost_usd=max_cost,
+            on_score=lambda s: print(f"  {s.scenario} {'ok' if s.cause_ok else 'WRONG'}"),
+        )
+    print("\n" + report(scores, repeats * len(SCENARIOS)))
+    save(output, scores, model=chosen_model(), repeats=repeats)
+    print(f"\nSaved to {output}")
     return 0
 
 
@@ -106,7 +134,10 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     diagnose = commands.add_parser("diagnose", help="investigate one alarm with Claude (paid API)")
     diagnose.add_argument("alarm_id", choices=sorted(GROUND_TRUTH))
-    commands.add_parser("score", help="investigate every scenario and score it (paid API)")
+    scoring = commands.add_parser("score", help="measure the agent on every scenario (paid API)")
+    scoring.add_argument("--repeats", type=int, default=3)
+    scoring.add_argument("--max-cost", type=float, required=True, help="stop near this many USD")
+    scoring.add_argument("--output", type=Path, default=Path("evals/results/latest.json"))
     commands.add_parser("proposals", help="list proposed fixes and what happened to them")
     commands.add_parser("review", help="approve or reject a fix").add_argument("id", type=int)
     args = parser.parse_args()
@@ -114,11 +145,9 @@ def main() -> None:
     try:
         match args.command:
             case "diagnose":
-                code = asyncio.run(run([args.alarm_id], default_store(), score=False))
+                code = asyncio.run(diagnose(args.alarm_id, default_store()))
             case "score":
-                with tempfile.TemporaryDirectory() as folder:
-                    store = ProposalStore(Path(folder) / "state.db")
-                    code = asyncio.run(run(sorted(GROUND_TRUTH), store, score=True))
+                code = asyncio.run(score(args.repeats, args.max_cost, args.output))
             case "proposals":
                 lines = [summary(p) for p in default_store().list()]
                 print("\n".join(lines) or "No proposals yet.")

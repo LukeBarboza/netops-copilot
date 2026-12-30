@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from netops.simulator import Action, Network, NetworkError
+from netops.simulator import DEFAULT_WORLD, Action, Network, NetworkError, World
 
 
 class Status(StrEnum):
@@ -56,8 +56,9 @@ CREATE TABLE IF NOT EXISTS proposals (
 
 
 class ProposalStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, world: World = DEFAULT_WORLD) -> None:
         self._path = path
+        self._world = world
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute(SCHEMA)
@@ -65,7 +66,7 @@ class ProposalStore:
     def network(self) -> Network:
         """The network as it is now, after every approved action."""
         rows = self._select("WHERE status = ? ORDER BY decided_at, id", Status.APPROVED)
-        return Network([p.action for p in rows])
+        return Network([p.action for p in rows], self._world)
 
     def propose(self, alarm_id: str, action: Action, reason: str) -> Proposal:
         network = self.network()
