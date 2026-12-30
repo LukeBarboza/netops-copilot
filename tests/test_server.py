@@ -29,6 +29,7 @@ async def test_every_tool_is_read_only(client):
         "get_device",
         "ping_device",
         "run_diagnostic",
+        "search_knowledge",
     }
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
 

@@ -1,9 +1,10 @@
-"""MCP server exposing read-only diagnostics for the simulated network."""
+"""MCP server exposing read-only diagnostics and knowledge search."""
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from netops.retrieval import KnowledgeBase, Passage
 from netops.simulator import (
     Alarm,
     CommandResult,
@@ -17,8 +18,11 @@ from netops.simulator import (
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 
-def build_server(network: Network | None = None) -> MCPServer:
+def build_server(
+    network: Network | None = None, knowledge: KnowledgeBase | None = None
+) -> MCPServer:
     net = network or Network()
+    kb = knowledge or KnowledgeBase()
     mcp = MCPServer("netops-copilot")
 
     def guarded(call, *args):
@@ -47,6 +51,12 @@ def build_server(network: Network | None = None) -> MCPServer:
         """Run a read-only command on a device. Allowed: 'show interfaces', 'show logging',
         'show processes cpu', 'show bgp summary', 'show environment'."""
         return guarded(net.run, device_id, command)
+
+    @mcp.tool(annotations=READ_ONLY)
+    def search_knowledge(query: str) -> list[Passage]:
+        """Search runbooks (RB-*) and past incidents (INC-*) for similar symptoms, checks and
+        fixes. Describe the symptoms you observed. Cite the `source` of what you use."""
+        return kb.search(query)
 
     return mcp
 

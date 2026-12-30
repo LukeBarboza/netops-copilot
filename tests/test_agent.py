@@ -10,6 +10,7 @@ from mcp import Client
 
 from netops import cli
 from netops.agent import MAX_STEPS, AgentError, RootCause, investigate
+from netops.retrieval import KnowledgeBase
 from netops.server import build_server
 from netops.simulator import GROUND_TRUTH
 
@@ -21,6 +22,7 @@ ANSWER = {
     "explanation": "The site lost mains power.",
     "evidence": ["Power: ON BATTERY"],
     "recommended_action": "Restore power.",
+    "sources": [],
     "needs_site_visit": True,
 }
 
@@ -44,8 +46,15 @@ def tool(id, name, **args):
     return NS(type="tool_use", id=id, name=name, input=args)
 
 
-def answer():
-    return NS(type="text", text=json.dumps(ANSWER))
+def answer(**changes):
+    return NS(type="text", text=json.dumps(ANSWER | changes))
+
+
+def keyword_only_kb():
+    kb = KnowledgeBase()
+    search = kb.search
+    kb.search = lambda query: search(query, mode="keyword")
+    return kb
 
 
 class FakeClaude:
@@ -60,13 +69,13 @@ class FakeClaude:
 
 
 async def run(claude):
-    async with Client(build_server()) as mcp:
+    async with Client(build_server(knowledge=keyword_only_kb())) as mcp:
         return await investigate("ALM-1004", claude, mcp)
 
 
 async def run_expecting_error(claude, match):
     # Checked inside the session, which wraps exceptions that cross it in a group.
-    async with Client(build_server()) as mcp:
+    async with Client(build_server(knowledge=keyword_only_kb())) as mcp:
         with pytest.raises(AgentError, match=match):
             await investigate("ALM-1004", claude, mcp)
 
@@ -89,6 +98,14 @@ async def test_runs_parallel_tools_and_returns_all_results_in_one_message():
     assert result.diagnosis.root_cause is RootCause.SITE_POWER_OUTAGE
     assert (result.usage.requests, result.usage.tool_calls) == (2, 2)
     assert result.usage.cost_usd == pytest.approx((2000 * 4 + 200 * 20) / 1_000_000)
+
+
+async def test_flags_cited_sources_that_were_never_retrieved():
+    claude = FakeClaude(
+        reply("tool_use", tool("a", "search_knowledge", query="mains power battery site")),
+        reply("end_turn", answer(sources=["RB-07", "RB-99"])),
+    )
+    assert (await run(claude)).unverified_sources == ["RB-99"]
 
 
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal", "schema_enforcement_failed"])

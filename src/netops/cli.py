@@ -21,6 +21,9 @@ def show(alarm_id: str, result: Investigation) -> None:
     for item in d.evidence:
         print(f"  - {item}")
     print(f"  Action: {d.recommended_action}")
+    print(f"  Sources: {', '.join(d.sources) or 'none'}")
+    if result.unverified_sources:
+        print(f"  WARNING, cited but never retrieved: {', '.join(result.unverified_sources)}")
     print(f"  Site visit needed: {'yes' if d.needs_site_visit else 'no'}")
     print(f"  {u.tool_calls} tool calls, {u.requests} requests, cost {cost}")
 
