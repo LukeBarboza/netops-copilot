@@ -1,0 +1,139 @@
+{
+  "model": "claude-opus-5-6",
+  "recorded_at": "2026-12-30T19:13:07+00:00",
+  "steps": [
+    {
+      "name": "list_alarms",
+      "args": {}
+    },
+    {
+      "name": "get_device",
+      "args": {
+        "device_id": "sw-dist-02"
+      }
+    },
+    {
+      "name": "ping_device",
+      "args": {
+        "device_id": "sw-dist-02"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-dist-02",
+        "command": "show interfaces"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-dist-02",
+        "command": "show logging"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-dist-02",
+        "command": "show processes cpu"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-dist-02",
+        "command": "show environment"
+      }
+    },
+    {
+      "name": "get_device",
+      "args": {
+        "device_id": "sw-access-12"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-access-12",
+        "command": "show interfaces"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "sw-access-12",
+        "command": "show logging"
+      }
+    },
+    {
+      "name": "search_knowledge",
+      "args": {
+        "query": "MAC flapping between two ports, broadcast storm, high CPU ARP Input, packet loss and latency on distribution switch"
+      }
+    },
+    {
+      "name": "ping_device",
+      "args": {
+        "device_id": "rtr-core-01"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "rtr-core-01",
+        "command": "show logging"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "rtr-core-01",
+        "command": "show interfaces"
+      }
+    },
+    {
+      "name": "run_diagnostic",
+      "args": {
+        "device_id": "rtr-core-01",
+        "command": "show processes cpu"
+      }
+    },
+    {
+      "name": "search_knowledge",
+      "args": {
+        "query": "Layer 2 loop fix: shut down the redundant port, spanning tree, BPDU guard"
+      }
+    },
+    {
+      "name": "propose_fix",
+      "args": {
+        "alarm_id": "ALM-1002",
+        "action": "shutdown_interface",
+        "device_id": "sw-dist-02",
+        "target": "Gi0/7",
+        "reason": "Evidence: host 0000.5e00.5301 is flapping between Gi0/3 and Gi0/7, a broadcast storm was detected on Gi0/7, and CPU is 97% with ARP Input on top. Ping to the switch shows 18% loss and 140 ms, while upstream rtr-core-01 is healthy (0% loss, 4 ms, CPU 12%). This indicates a layer 2 loop through Gi0/3 and Gi0/7. Gi0/7 is an undescribed access port; Gi0/3 is the documented downlink to office floor 3 and Gi0/1 is the uplink, so both should stay up. Risk: whatever is connected to Gi0/7 loses connectivity, and since the port has no description we do not know what that is. Management access should not be affected, as the uplink is Gi0/1. Reversible with no shutdown, but do not re-enable until the loop is removed. Verify afterwards that CPU, loss and MAC flapping fall."
+      }
+    }
+  ],
+  "diagnosis": {
+    "root_cause": "layer2_loop",
+    "faulty_device_id": "sw-dist-02",
+    "explanation": "The same host address is flapping between Gi0/3 and Gi0/7 on sw-dist-02, and a broadcast storm was detected on Gi0/7, which points to a layer 2 loop through those two ports. The storm is driving the switch CPU to 97% in ARP Input, which explains the latency and packet loss users see. The upstream router rtr-core-01 is healthy, so the fault is not upstream; what is physically connected to Gi0/7 and the spanning tree state are not known.",
+    "evidence": [
+      "sw-dist-02 show logging: %SW_MATM-4-MACFLAP_NOTIF: Host 0000.5e00.5301 flapping between Gi0/3 and Gi0/7",
+      "sw-dist-02 show logging: %STORM_CONTROL-3-FILTERED: Broadcast storm detected on Gi0/7",
+      "sw-dist-02 show processes cpu: CPU utilization 5min: 97%, top process: ARP Input",
+      "sw-dist-02 ping: reachable, 18% packet loss, 140 ms average latency",
+      "sw-dist-02 show interfaces: Gi0/7 up/up (access port, no description); Gi0/3 is the downlink to office floor 3; Gi0/1 is the uplink to rtr-core-01",
+      "sw-dist-02 show environment: Power OK (mains), Temperature 34C",
+      "rtr-core-01 (uplink): 0% packet loss, 4 ms, CPU 12%, 0 CRC errors, 0 flaps"
+    ],
+    "recommended_action": "Approve proposal 2 (pending, not applied): shut down Gi0/7 on sw-dist-02, the undocumented access port in the loop. Whatever is connected to Gi0/7 will lose connectivity. Then confirm that CPU, packet loss and MAC flapping fall, trace and remove the looping cable or device before re-enabling the port, and enable BPDU guard on access ports. Do not reboot the switch, because the loop would return.",
+    "sources": [
+      "RB-03",
+      "INC-102"
+    ],
+    "needs_site_visit": false
+  }
+}

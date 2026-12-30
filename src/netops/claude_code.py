@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -57,7 +57,11 @@ def command(case: Scenario, store: ProposalStore, model: str) -> list[str]:
     ]
 
 
-def read(lines: Iterable[str], store: ProposalStore) -> Investigation:
+def read(
+    lines: Iterable[str],
+    store: ProposalStore,
+    on_tool_call: Callable[[str, dict], None] = lambda name, args: None,
+) -> Investigation:
     """Turn the event stream into the same result that the API agent returns."""
     usage = Usage()
     searches: set[str] = set()
@@ -73,6 +77,7 @@ def read(lines: Iterable[str], store: ProposalStore) -> Investigation:
             for block in content if isinstance(content, list) else []:
                 if block["type"] == "tool_use" and block["name"].startswith(PREFIX):
                     usage.tool_calls += 1
+                    on_tool_call(block["name"].removeprefix(PREFIX), block["input"])
                     if block["name"] == f"{PREFIX}search_knowledge":
                         searches.add(block["id"])
                 elif block["type"] == "tool_result" and block["tool_use_id"] in searches:
@@ -117,7 +122,12 @@ def sources(content: str | list[dict]) -> set[str]:
     return found
 
 
-async def investigate(case: Scenario, store: ProposalStore, model: str) -> Investigation:
+async def investigate(
+    case: Scenario,
+    store: ProposalStore,
+    model: str,
+    on_tool_call: Callable[[str, dict], None] = lambda name, args: None,
+) -> Investigation:
     # Without the key, Claude Code uses its own login and never bills the API account.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE"))}
     with tempfile.TemporaryDirectory() as folder:
@@ -140,4 +150,4 @@ async def investigate(case: Scenario, store: ProposalStore, model: str) -> Inves
                 await process.wait()
     if not out:
         raise AgentError(f"Claude Code failed: {err.decode(errors='replace')[-300:]}")
-    return read(out.decode().splitlines(), store)
+    return read(out.decode().splitlines(), store, on_tool_call)

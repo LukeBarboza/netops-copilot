@@ -3,18 +3,22 @@
 import argparse
 import asyncio
 import getpass
+import logging
 import math
 import os
 import sys
 from pathlib import Path
 
 import anthropic
+import uvicorn
 from mcp import Client
 
-from netops import claude_code
+from netops import claude_code, pipeline
 from netops.agent import DEFAULT_MODEL, AgentError, Investigation, investigate
+from netops.dashboard import build_app
 from netops.evaluation import Score, evaluate, report, save
 from netops.hard_scenarios import HARD_SCENARIOS
+from netops.investigations import InvestigationStore
 from netops.proposals import Proposal, ProposalStore
 from netops.retrieval import KnowledgeBase
 from netops.scenarios import SCENARIOS, Scenario
@@ -166,7 +170,22 @@ def main() -> None:
     scoring.add_argument("--output", type=Path, help="default: evals/results/<set>.json")
     commands.add_parser("proposals", help="list proposed fixes and what happened to them")
     commands.add_parser("review", help="approve or reject a fix").add_argument("id", type=int)
+    feeding = commands.add_parser("feed", help="publish the demo alarms to Kafka")
+    feeding.add_argument("--interval", type=float, default=6, help="seconds between alarms")
+    working = commands.add_parser("worker", help="investigate alarms as they arrive from Kafka")
+    working.add_argument(
+        "--agent",
+        choices=["recorded", "api"],
+        default=os.environ.get("NETOPS_AGENT", "recorded"),
+        help="replay recorded decisions, or call the paid API",
+    )
+    serving = commands.add_parser("dashboard", help="open the local dashboard server")
+    serving.add_argument("--host", default="127.0.0.1")
+    serving.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+    kafka = os.environ.get("KAFKA_SERVERS", "localhost:9092")
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s")
+    logging.getLogger("netops").setLevel(logging.INFO)
 
     try:
         match args.command:
@@ -176,6 +195,16 @@ def main() -> None:
                 cases = HARD_SCENARIOS if args.set == "hard" else SCENARIOS
                 output = args.output or Path(f"evals/results/{args.set}.json")
                 code = asyncio.run(score(cases, args.repeats, args.max_cost, output))
+            case "feed":
+                code = asyncio.run(pipeline.feed(kafka, args.interval))
+            case "worker":
+                code = asyncio.run(
+                    pipeline.work(kafka, default_store(), args.agent, chosen_model())
+                )
+            case "dashboard":
+                store = default_store()
+                app = build_app(store, InvestigationStore(store.path))
+                code = uvicorn.run(app, host=args.host, port=args.port, access_log=False)
             case "proposals":
                 lines = [summary(p) for p in default_store().list()]
                 print("\n".join(lines) or "No proposals yet.")

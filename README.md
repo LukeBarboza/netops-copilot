@@ -3,11 +3,49 @@
 An AI agent that diagnoses network faults the way an on-call engineer does: it reads an alarm,
 checks the devices involved and explains the likely root cause.
 
-> **Status: work in progress.** The simulated network, the MCP server, the agent loop,
-> RAG search, human approval and a measured evaluation on two sets of scenarios are done. Alarm
-> ingestion and a dashboard come next.
+![An alarm arrives, the agent investigates it, and a person approves the fix](docs/demo.gif)
 
 All devices, sites and faults are fictional. No real network or company data is used.
+
+## Try it
+
+You need Docker. No API key and no account:
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:8000. Four alarms arrive over about 20 seconds and take under a minute to be
+investigated. Approve the fix for `sw-dist-02` and watch the network recover. To start again:
+`docker compose down -v`.
+
+**What is recorded and what is live.** By default, Claude's decisions are replayed from four real
+investigations, so the demo is free. Kafka, the MCP tool calls, the RAG search, the proposals and the
+approval all run live. To let Claude decide for real, using the paid API:
+
+```bash
+NETOPS_AGENT=api ANTHROPIC_API_KEY=... docker compose up --build
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    F[Alarm feed] --> K[[Kafka]] --> W[Worker: Claude agent]
+    W -->|tools and search| M[MCP server] --> N[Simulated network]
+    M --> R[(Runbooks and incidents)]
+    W -->|progress and diagnosis| D[(SQLite)]
+    M -->|proposed fix| D
+    D <--> B[Dashboard]
+    H[Operator] -->|approve or reject| B
+```
+
+- **At-least-once delivery.** The worker commits an alarm only after its result is stored. If it
+  crashes midway, the alarm is investigated again, without a second proposal. Repeated alarms are
+  skipped.
+- **Invalid messages** go to a dead-letter topic, so they cannot block the queue.
+- **The dashboard** treats alarm and model text as plain text and refuses decisions sent by other
+  websites.
 
 ## What works
 
@@ -19,9 +57,10 @@ All devices, sites and faults are fictional. No real network or company data is 
   every cited source was really retrieved
 - Human approval: the agent proposes a fix, a person approves it, and the outcome comes from checking
   the network again
+- Alarm ingestion through Kafka and a dashboard to follow the agent and decide on its fixes
 - An allow-list that refuses any command that is not a known diagnostic
 
-## Run it
+## Run it without Docker
 
 ```bash
 python3 -m venv .venv
@@ -66,7 +105,7 @@ It uses Claude Opus 5.6 by default. Set `NETOPS_MODEL` to try another model.
 flowchart LR
     A[Agent] -->|diagnose, search| M[MCP server]
     A -->|propose_fix| M --> P[(Pending proposal)]
-    H[Operator] -->|netops review| P
+    H[Operator] -->|dashboard or netops review| P
     P -->|approved| N[Simulated network]
     N -->|check again| O[resolved / not resolved / made worse]
 ```
@@ -76,9 +115,9 @@ flowchart LR
 - Only one decision per proposal is accepted, and a proposal is refused once its alarm is gone.
 - Each decision keeps who made it, when, and the outcome.
 
-**Limit:** `netops review` asks for an interactive terminal, which stops accidents but is not a
-security boundary. An agent with shell access on the same machine could still imitate a terminal. A
-real deployment needs approval behind separate credentials.
+**Limit:** the dashboard has no login and listens only on this computer, and `netops review` asks for
+an interactive terminal. Both stop accidents but are not a security boundary. An agent with shell access on
+the same machine could still approve its own fix. A real deployment needs approval behind separate credentials.
 
 ## How the agent is evaluated
 
@@ -185,4 +224,4 @@ codes matter more as the knowledge base grows, and that still has to be measured
 3. [x] RAG over runbooks and past incidents
 4. [x] Remediation proposals that require human approval
 5. [x] Evals: basic and hard scenarios, scorer and measured results for two models
-6. [ ] Alarm ingestion with Kafka, dashboard and Docker Compose
+6. [x] Alarm ingestion with Kafka, dashboard and Docker Compose

@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NetOps Copilot</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --ground: light-dark(#eef1f0, #101716); --panel: light-dark(#fff, #18211f);
+    --line: light-dark(#d3dad7, #2c3936); --ink: light-dark(#15201d, #e6edea);
+    --soft: light-dark(#53625d, #9badA7); --accent: light-dark(#0b6b57, #5fd0b3);
+    --on-accent: light-dark(#fff, #08201a);
+    --bad: light-dark(#b3261e, #ff8f85); --warn: light-dark(#8a5300, #f2b661);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ground); color: var(--ink);
+    font: 15px/1.5 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline;
+    padding: 16px 24px; }
+  h1 { font-size: 18px; margin: 0; }
+  header p { margin: 0; color: var(--soft); font-size: 14px; }
+  #offline { color: var(--bad); font-weight: 600; }
+  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px;
+    padding: 0 24px 24px; max-width: 1400px; margin: auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  #map { grid-column: 1 / -1; padding: 8px 16px; overflow-x: auto; }
+  #map svg { display: block; width: 100%; min-width: 660px; height: auto; }
+  #map text { fill: var(--ink); font: 13px var(--mono); }
+  #map .state { fill: var(--soft); font: 12px system-ui, sans-serif; }
+  #map path { stroke: var(--line); stroke-width: 2; fill: none; }
+  #map .ok { fill: var(--accent); } #map .degraded { fill: var(--warn); }
+  #map .down { fill: var(--bad); }
+  #queue { align-self: start; overflow: hidden; }
+  #queue button { display: block; width: 100%; text-align: left; padding: 12px 16px;
+    background: none; border: 0; border-bottom: 1px solid var(--line); color: inherit;
+    font: inherit; cursor: pointer; }
+  #queue button:last-child { border-bottom: 0; }
+  #queue button[aria-current=true] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  #queue .top { display: flex; justify-content: space-between; gap: 8px; font: 13px var(--mono); }
+  #queue .status { font: 600 13px system-ui, sans-serif; }
+  .bad { color: var(--bad); } .warn { color: var(--warn); } .good { color: var(--accent); }
+  .soft { color: var(--soft); }
+  .empty { padding: 24px 16px; margin: 0; color: var(--soft); }
+  #detail { padding: 20px 24px; min-width: 0; }
+  h2 { font-size: 24px; line-height: 1.25; margin: 0 0 4px; text-wrap: balance; }
+  h3 { font-size: 14px; margin: 24px 0 8px; }
+  #detail p { max-width: 72ch; margin: 8px 0; }
+  .fix { border: 1px solid var(--accent); border-radius: 8px; padding: 14px 16px; margin-top: 20px; }
+  .fix h3 { margin: 0 0 4px; }
+  code { font: 13px var(--mono); overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .actions button { font: 600 14px system-ui, sans-serif; padding: 9px 16px; border-radius: 6px;
+    border: 1px solid var(--line); background: none; color: inherit; cursor: pointer; }
+  .actions .go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #queue button:focus-visible { outline-offset: -3px; }
+  ul, ol { margin: 0; padding-left: 20px; } li { margin: 4px 0; }
+  ol { font: 13px/1.6 var(--mono); padding-left: 28px; }
+  ol li { overflow-wrap: anywhere; }
+  @media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
+    header { padding: 12px; } #detail { padding: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>NetOps Copilot</h1>
+  <p id="mode">Simulated network</p>
+  <p id="offline" role="status"></p>
+</header>
+<main>
+  <section id="map" class="panel" aria-label="Network map"></section>
+  <nav id="queue" class="panel" aria-label="Alarms"></nav>
+  <section id="detail" class="panel" aria-live="polite"></section>
+</main>
+<script>
+// Alarm and model text is only ever added as text nodes, never as HTML.
+const SVG = "http://www.w3.org/2000/svg";
+const $ = (id) => document.getElementById(id);
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props))
+    key in node ? (node[key] = value) : node.setAttribute(key, value);
+  node.append(...children.filter((child) => child != null));
+  return node;
+}
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+const words = (text) => text.replaceAll("_", " ");
+const title = (text) => ({
+  bgp_md5_mismatch: "BGP password mismatch", bgp_wrong_as: "BGP peer in the wrong AS",
+  mtu_mismatch: "MTU mismatch", ddos_attack: "DDoS attack", layer2_loop: "Layer 2 loop",
+  unknown: "Cause not established",
+}[text] ?? words(text)[0].toUpperCase() + words(text).slice(1));
+const OUTCOME = {
+  resolved: ["Applied. The alarm cleared.", "good"],
+  not_resolved: ["Applied. The alarm is still active.", "warn"],
+  made_worse: ["Applied. The network got worse.", "bad"],
+  awaiting_technician: ["Approved. Waiting for the technician.", "warn"],
+};
+
+let state = { alarms: [], devices: [] }, seen = "", selected = null, confirming = null, problem = "";
+
+function status(item) {
+  if (item.state === "running") return ["Investigating", "soft"];
+  if (item.state === "failed") return ["Investigation failed", "bad"];
+  if (!item.active) return ["Resolved", "good"];
+  const last = item.proposals.at(-1);
+  if (last?.status === "pending") return ["Needs your decision", "warn"];
+  if (last?.status === "rejected") return ["Fix rejected", "bad"];
+  if (last?.outcome === "awaiting_technician") return ["Technician requested", "warn"];
+  return ["Open", "bad"];
+}
+
+function drawMap() {
+  const depth = (d) => d.uplink ? 1 + depth(state.devices.find((o) => o.id === d.uplink)) : 0;
+  const columns = [];
+  for (const device of state.devices) (columns[depth(device)] ??= []).push(device);
+  const rows = Math.max(1, ...columns.map((c) => c.length)), height = rows * 46 + 12, at = {};
+  columns.forEach((column, x) => column.forEach((device, y) => {
+    at[device.id] = [24 + x * 330, (height * (y + 0.5)) / column.length];
+  }));
+  // A device sits on its uplink's row when it is the only one in its column.
+  for (const d of state.devices)
+    if (d.uplink && columns[depth(d)].length === 1) at[d.id][1] = at[d.uplink][1];
+  const label = { ok: "OK", degraded: "Degraded", down: "Down" };
+  const root = svg("svg", { viewBox: `0 0 ${columns.length * 330 - 60} ${height}`, role: "img",
+    "aria-label": state.devices.map((d) => `${d.id} ${label[d.status]}`).join(", ") });
+  for (const d of state.devices.filter((d) => d.uplink)) {
+    const [x1, y1] = at[d.uplink], [x2, y2] = at[d.id], start = x1 + 118;
+    root.append(svg("path", { d: `M${start},${y1} C${start + 90},${y1} ${x2 - 90},${y2} ${x2 - 12},${y2}` }));
+  }
+  for (const d of state.devices) {
+    const [x, y] = at[d.id];
+    const mark = d.status === "down"
+      ? svg("rect", { x: x - 6, y: y - 6, width: 12, height: 12, class: d.status })
+      : d.status === "degraded"
+        ? svg("polygon", { points: `${x},${y - 8} ${x + 8},${y + 6} ${x - 8},${y + 6}`, class: d.status })
+        : svg("circle", { cx: x, cy: y, r: 6, class: d.status });
+    const loss = d.status === "degraded" && d.loss ? `, ${d.loss}% loss` : "";
+    root.append(mark, svg("text", { x: x + 16, y: y - 1 }, d.id),
+      svg("text", { x: x + 16, y: y + 14, class: "state" }, label[d.status] + loss));
+  }
+  $("map").replaceChildren(root);
+}
+
+function drawQueue() {
+  if (!state.alarms.length) {
+    $("queue").replaceChildren(el("p", { className: "empty" }, "No alarms yet. They appear here as they arrive."));
+    return;
+  }
+  const focused = document.activeElement?.dataset?.alarm;
+  $("queue").replaceChildren(...state.alarms.map((item) => {
+    const [text, tone] = status(item), id = item.alarm.id;
+    const button = el("button", { type: "button", "aria-current": String(id === selected),
+      onclick: () => { selected = id; confirming = null; problem = ""; draw(); } },
+      el("span", { className: "top" }, el("span", {}, item.alarm.device_id),
+        el("span", { className: "soft" }, item.alarm.severity)),
+      el("div", {}, item.alarm.message), el("div", { className: `status ${tone}` }, text));
+    button.dataset.alarm = id;
+    return button;
+  }));
+  if (focused) document.querySelector(`[data-alarm="${CSS.escape(focused)}"]`)?.focus();
+}
+
+async function decide(id, decision) {
+  confirming = null; problem = "";
+  try {
+    const answer = await fetch(`/api/proposals/${id}/decision`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) });
+    if (!answer.ok) problem = (await answer.json()).error;
+  } catch { problem = "Could not reach the server. Nothing was sent."; }
+  await refresh(true);
+}
+
+function fixCard(fix) {
+  const { kind, device_id, target } = fix.action;
+  const what = { shutdown_interface: `Shut down ${target} on ${device_id}`,
+    sync_bgp_password: `Sync the BGP password between ${device_id} and ${target}`,
+    restart_device: `Restart ${device_id}`, send_technician: `Send a technician to ${device_id}` }[kind];
+  const card = el("div", { className: "fix" }, el("h3", {}, `Proposed fix ${fix.id}: ${what}`),
+    el("p", {}, fix.reason));
+  if (fix.status === "pending") {
+    const button = (text, onclick, go) => el("button", { type: "button", onclick, className: go ? "go" : "" }, text);
+    card.append(el("div", { className: "actions" }, ...(confirming === fix.id
+      ? [button("Confirm: run it now", () => decide(fix.id, "approve"), true),
+         button("Cancel", () => { confirming = null; draw(); })]
+      : [button("Approve", () => { confirming = fix.id; draw(); document.querySelector(".go").focus(); }, true),
+         button("Reject", () => decide(fix.id, "reject"))])));
+  } else {
+    const [text, tone] = fix.status === "rejected" ? ["Rejected. Nothing was changed.", "soft"] : OUTCOME[fix.outcome] ?? ["Approved", "soft"];
+    card.append(el("p", { className: tone }, el("strong", {}, text)),
+      el("p", { className: "soft" }, `By ${fix.decided_by}, ${new Date(fix.decided_at).toLocaleString("en-GB")}`));
+  }
+  return card;
+}
+
+function drawDetail() {
+  const item = state.alarms.find((a) => a.alarm.id === selected);
+  if (!item) { $("detail").replaceChildren(el("p", { className: "empty" }, "Waiting for the first alarm.")); return; }
+  const d = item.diagnosis, parts = [];
+  if (item.state === "running") parts.push(el("h2", {}, "Investigating"));
+  if (item.state === "failed") parts.push(el("h2", {}, "Investigation failed"), el("p", { className: "bad" }, item.error));
+  if (d) parts.push(el("h2", {}, title(d.root_cause)));
+  parts.push(el("p", { className: "soft" }, `${item.alarm.id}: ${item.alarm.message} (${item.alarm.device_id})`));
+  if (d) parts.push(el("p", {}, d.explanation));
+  if (problem) parts.push(el("p", { className: "bad", role: "alert" }, problem));
+  parts.push(...item.proposals.map(fixCard));
+  if (d) {
+    parts.push(el("h3", {}, item.proposals.some((p) => p.status !== "pending")
+      ? "What the agent recommended before the decision" : "Recommended next step"), el("p", {}, d.recommended_action),
+      el("h3", {}, "Evidence"), el("ul", {}, ...d.evidence.map((e) => el("li", {}, e))));
+    if (d.sources.length) parts.push(el("h3", {}, "Documents used"), el("p", {}, d.sources.join(", ")));
+    if (item.unverified_sources.length)
+      parts.push(el("p", { className: "bad" }, `Cited but never retrieved: ${item.unverified_sources.join(", ")}`));
+  }
+  const args = (step) => step.name === "propose_fix" ? step.args.action : Object.values(step.args).join(", ");
+  parts.push(el("h3", {}, `What the agent did (${item.steps.length} tool calls)`),
+    el("ol", {}, ...item.steps.map((s) => el("li", {}, `${s.name} `, el("span", { className: "soft" }, args(s))))));
+  $("detail").replaceChildren(...parts);
+}
+
+function draw() {
+  selected ??= state.alarms[0]?.alarm.id;
+  $("mode").textContent = state.alarms.some((a) => a.agent === "recorded")
+    ? "Simulated network. Claude's decisions are replayed from real recorded runs; everything else runs live."
+    : "Simulated network";
+  drawMap(); drawQueue(); drawDetail();
+}
+
+async function refresh(force = false) {
+  try {
+    const text = await (await fetch("/api/state")).text();
+    $("offline").textContent = "";
+    if (text === seen && !force) return;
+    state = JSON.parse(text); seen = text;
+    draw();
+  } catch { $("offline").textContent = "Connection lost. Retrying."; }
+}
+setInterval(() => document.hidden || refresh(), 1000);
+refresh();
+</script>
+</body>
+</html>
