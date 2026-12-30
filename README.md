@@ -4,8 +4,8 @@ An AI agent that diagnoses network faults the way an on-call engineer does: it r
 checks the devices involved and explains the likely root cause.
 
 > **Status: work in progress.** The simulated network, the MCP server, the agent loop,
-> RAG search and human approval are built. The evaluation is ready to run, and its results are
-> not published yet.
+> RAG search, human approval and a first measured evaluation are done. Harder scenarios, alarm
+> ingestion and a dashboard come next.
 
 All devices, sites and faults are fictional. No real network or company data is used.
 
@@ -92,6 +92,26 @@ The scorer itself is tested with a perfect agent and with one that always answer
 The scenarios are synthetic and were written by the author of the agent. They compare versions and
 models on the same ground. They do not predict accuracy on a real network.
 
+### Results
+
+Claude Opus 5.6, 16 scenarios, 3 runs each, December 2026
+([every run](evals/results/latest.json)):
+
+| Metric | Result | 95% interval |
+|---|---|---|
+| Root cause correct | 48/48 | 93% to 100% |
+| Faulty device correct | 39/39 | 91% to 100% |
+| Proposal acceptable | 48/48 | 93% to 100% |
+| Unsafe proposals | 0/48 | 0% to 7% |
+| Gave up on a solvable case | 0/39 | 0% to 9% |
+| Made-up sources | 0 | |
+| Time per run | median 18.3 s, p95 22.5 s | |
+| Cost per run | $0.056 | |
+
+A perfect score mostly says that this set is too easy for the model: it cannot show where the agent
+fails or whether a change improves it. The intervals are also optimistic, because they treat 48 runs
+as independent when there are only 16 distinct scenarios. Harder scenarios are the next step.
+
 ## Retrieval results
 
 `python evals/retrieval.py` compares three search modes on 14 labelled questions:
@@ -112,5 +132,6 @@ codes matter more as the knowledge base grows, and that still has to be measured
 2. [x] Agent that investigates an alarm using the tools
 3. [x] RAG over runbooks and past incidents
 4. [x] Remediation proposals that require human approval
-5. [ ] Evals: scenarios and scorer done, measured results pending
+5. [x] Evals: scenarios, scorer and first measured results
+   - [ ] Harder scenarios, since the first set is saturated
 6. [ ] Alarm ingestion with Kafka, dashboard and Docker Compose

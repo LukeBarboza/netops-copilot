@@ -132,8 +132,10 @@ def review(store: ProposalStore, proposal_id: int) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="netops", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    diagnose = commands.add_parser("diagnose", help="investigate one alarm with Claude (paid API)")
-    diagnose.add_argument("alarm_id", choices=sorted(GROUND_TRUTH))
+    diagnosing = commands.add_parser(
+        "diagnose", help="investigate one alarm with Claude (paid API)"
+    )
+    diagnosing.add_argument("alarm_id", choices=sorted(GROUND_TRUTH))
     scoring = commands.add_parser("score", help="measure the agent on every scenario (paid API)")
     scoring.add_argument("--repeats", type=int, default=3)
     scoring.add_argument("--max-cost", type=float, required=True, help="stop near this many USD")

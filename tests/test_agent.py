@@ -154,3 +154,18 @@ async def test_cli_explains_api_errors_without_a_traceback(monkeypatch, capsys):
     monkeypatch.setattr(cli, "investigate", rejected)
     assert await cli.diagnose("ALM-1001", default_store()) == 2
     assert "Check ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "function"),
+    [(["diagnose", "ALM-1001"], "diagnose"), (["score", "--max-cost", "1"], "score")],
+)
+def test_commands_reach_their_function(monkeypatch, argv, function):
+    async def finished(*args):
+        return 7
+
+    monkeypatch.setattr(cli, function, finished)
+    monkeypatch.setattr("sys.argv", ["netops", *argv])
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    assert stop.value.code == 7
