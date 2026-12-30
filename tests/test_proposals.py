@@ -4,7 +4,7 @@ import pytest
 
 from netops import cli
 from netops.proposals import Outcome, ProposalStore, Status
-from netops.simulator import Action, NetworkError
+from netops.simulator import Action, ActionKind, Network, NetworkError
 
 
 @pytest.fixture
@@ -126,3 +126,11 @@ def test_the_reason_cannot_hide_what_is_being_approved(store, monkeypatch, capsy
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\r" not in out
     assert out.count("\n") == 2
+
+
+def test_remote_actions_are_refused_on_an_unreachable_device():
+    network = Network()
+    restart = Action(kind=ActionKind.RESTART_DEVICE, device_id="enb-lte-07")
+    with pytest.raises(NetworkError, match="unreachable"):
+        network.validate(restart)
+    network.validate(Action(kind=ActionKind.SEND_TECHNICIAN, device_id="enb-lte-07"))

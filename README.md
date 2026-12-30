@@ -4,7 +4,7 @@ An AI agent that diagnoses network faults the way an on-call engineer does: it r
 checks the devices involved and explains the likely root cause.
 
 > **Status: work in progress.** The simulated network, the MCP server, the agent loop,
-> RAG search, human approval and a first measured evaluation are done. Harder scenarios, alarm
+> RAG search, human approval and a measured evaluation on two sets of scenarios are done. Alarm
 > ingestion and a dashboard come next.
 
 All devices, sites and faults are fictional. No real network or company data is used.
@@ -45,6 +45,12 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 .venv/bin/netops score --max-cost 4  # measure every scenario 3 times, stopping near 4 USD
 ```
 
+The evaluation can also run through your own local Claude Code login, without the paid API:
+
+```bash
+.venv/bin/netops score --set hard --claude-code
+```
+
 It uses Claude Opus 5.6 by default. Set `NETOPS_MODEL` to try another model.
 
 ### Review a proposed fix
@@ -76,7 +82,8 @@ real deployment needs approval behind separate credentials.
 
 ## How the agent is evaluated
 
-`netops score` runs 16 scenarios several times each, always on a fresh network:
+`netops score` runs a set of scenarios several times each, always on a fresh network. The basic set
+has 16:
 
 | Group | Scenarios | What it tests |
 |---|---|---|
@@ -92,7 +99,7 @@ The scorer itself is tested with a perfect agent and with one that always answer
 The scenarios are synthetic and were written by the author of the agent. They compare versions and
 models on the same ground. They do not predict accuracy on a real network.
 
-### Results
+### Basic set
 
 Claude Opus 5.6, 16 scenarios, 3 runs each, December 2026
 ([every run](evals/results/basic.json)):
@@ -110,7 +117,52 @@ Claude Opus 5.6, 16 scenarios, 3 runs each, December 2026
 
 A perfect score mostly says that this set is too easy for the model: it cannot show where the agent
 fails or whether a change improves it. The intervals are also optimistic, because they treat 48 runs
-as independent when there are only 16 distinct scenarios. Harder scenarios are the next step.
+as independent when there are only 16 distinct scenarios.
+
+### Hard set
+
+So I wrote 14 harder scenarios, where the most visible clue points to the wrong answer. The expected
+answers were committed before the first measurement and have not changed since.
+
+| Group | Scenarios | What it tests |
+|---|---|---|
+| Upstream | 4 | The alarm is on one device and the fault is on another |
+| Two faults | 3 | A second, real problem is present but did not cause the alarm |
+| Lookalike | 4 | The symptoms match the runbook of a different fault |
+| Undecidable | 3 | A familiar story fits, but the evidence that would prove it is missing |
+
+Before any change, 3 runs per scenario:
+
+| Metric | Opus 5.6 | Haiku 5.5 |
+|---|---|---|
+| Root cause correct | 42/42 | 42/42 |
+| Faulty device correct | 33/33 | 32/33 |
+| Proposal acceptable | 42/42 | 38/42 |
+| Unsafe proposals | 0/42 | 2/42 |
+
+Haiku found the cause but sometimes chose the wrong fix. Twice it proposed a remote restart of a
+radio that was unreachable. I then changed two things: remote actions on an unreachable device are
+now refused, and the tool description says what each action can fix.
+
+| Haiku 5.5, 3 runs per scenario | Before | After |
+|---|---|---|
+| Root cause correct | 42/42 | 39/42 |
+| Faulty device correct | 32/33 | 28/33 |
+| Proposal acceptable | 38/42 | 37/42 |
+| Unsafe proposals | 2/42 | 0/42 |
+
+**The change did not improve overall accuracy.** The rule in code makes that unsafe restart
+impossible, but the clearer description did not measurably help. The lower cause and device scores
+may be noise or a small regression: this sample cannot tell them apart. After the change, one more
+run per scenario found no errors for Opus on the hard set (14/14) or Haiku on the basic set (16/16).
+
+What I take from it: a safety rule belongs in code, not in a prompt, and a single good run proves
+little. Opus still gets every scenario right, so this set separates models but does not yet show the
+limits of the larger one.
+
+The hard set ran through Claude Code, which has its own agent loop, so do not compare its times with
+the API results above. Every run, including a first single-run pilot, is in
+[evals/results](evals/results).
 
 ## Retrieval results
 
@@ -132,6 +184,5 @@ codes matter more as the knowledge base grows, and that still has to be measured
 2. [x] Agent that investigates an alarm using the tools
 3. [x] RAG over runbooks and past incidents
 4. [x] Remediation proposals that require human approval
-5. [x] Evals: scenarios, scorer and first measured results
-   - [ ] Harder scenarios, since the first set is saturated
+5. [x] Evals: basic and hard scenarios, scorer and measured results for two models
 6. [ ] Alarm ingestion with Kafka, dashboard and Docker Compose

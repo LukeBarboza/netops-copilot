@@ -282,6 +282,10 @@ class Network:
             self._get(action.target)
         elif action.target:
             raise NetworkError(f"{action.kind} takes no target")
+        if not action.is_site_visit and self._get(action.device_id).loss_pct >= 100:
+            raise NetworkError(
+                f"{action.device_id} is unreachable, so {action.kind} cannot run remotely"
+            )
 
     def _apply(self, action: Action) -> None:
         """Actions without a rule here, such as a restart, leave the faults in place."""

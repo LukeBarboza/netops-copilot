@@ -86,6 +86,9 @@ def build_server(
         target: str | None = None,
     ) -> Proposal:
         """Propose one fix for a human operator to approve. Nothing runs until they do.
+        send_technician covers any work on site: replacing parts, cabling, cleaning optics, power
+        and cooling. The other actions are remote and need a reachable device. restart_device
+        does not repair broken hardware.
         `target` is the interface for shutdown_interface (such as Gi0/1) or the neighbor device
         id for sync_bgp_password; leave it empty for restart_device and send_technician.
         In `reason`, give the evidence and the risk, so the operator can decide."""
