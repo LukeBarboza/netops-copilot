@@ -11,7 +11,7 @@ from mcp import Client
 from netops import cli
 from netops.agent import MAX_STEPS, AgentError, RootCause, investigate
 from netops.retrieval import KnowledgeBase
-from netops.server import build_server
+from netops.server import build_server, default_store
 from netops.simulator import GROUND_TRUTH
 
 pytestmark = pytest.mark.anyio
@@ -48,6 +48,11 @@ def tool(id, name, **args):
 
 def answer(**changes):
     return NS(type="text", text=json.dumps(ANSWER | changes))
+
+
+@pytest.fixture(autouse=True)
+def private_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("NETOPS_DB", str(tmp_path / "state.db"))
 
 
 def keyword_only_kb():
@@ -108,6 +113,15 @@ async def test_flags_cited_sources_that_were_never_retrieved():
     assert (await run(claude)).unverified_sources == ["RB-99"]
 
 
+async def test_reports_the_proposals_it_made():
+    fix = {"action": "send_technician", "device_id": "rtr-site-07", "reason": "no mains power"}
+    claude = FakeClaude(
+        reply("tool_use", tool("a", "propose_fix", alarm_id="ALM-1004", **fix)),
+        reply("end_turn", answer()),
+    )
+    assert (await run(claude)).proposal_ids == [1]
+
+
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal", "schema_enforcement_failed"])
 async def test_never_runs_tools_from_an_interrupted_response(stop):
     claude = FakeClaude(reply(stop, tool("a", "ping_device", device_id="rtr-core-01")))
@@ -138,5 +152,5 @@ async def test_cli_explains_api_errors_without_a_traceback(monkeypatch, capsys):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(cli, "investigate", rejected)
-    assert await cli.run(["ALM-1001"], score=False) == 2
+    assert await cli.run(["ALM-1001"], default_store(), score=False) == 2
     assert "Check ANTHROPIC_API_KEY" in capsys.readouterr().err

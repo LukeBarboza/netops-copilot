@@ -1,10 +1,12 @@
 import json
+import re
 import sys
 
 import pytest
 from mcp import Client, ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from netops.proposals import ProposalStore
 from netops.server import build_server
 from netops.simulator import ALLOWED_COMMANDS, GROUND_TRUTH, Network
 
@@ -17,21 +19,27 @@ def anyio_backend():
 
 
 @pytest.fixture
-async def client():
-    async with Client(build_server()) as session:
+async def client(tmp_path):
+    async with Client(build_server(ProposalStore(tmp_path / "state.db"))) as session:
         yield session
 
 
-async def test_every_tool_is_read_only(client):
-    tools = (await client.list_tools()).tools
-    assert {t.name for t in tools} == {
-        "list_alarms",
-        "get_device",
-        "ping_device",
-        "run_diagnostic",
-        "search_knowledge",
-    }
-    assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+async def test_the_agent_can_only_observe_and_propose(client):
+    tools = {t.name: t for t in (await client.list_tools()).tools}
+    writes = {name for name, t in tools.items() if not t.annotations.read_only_hint}
+    assert writes == {"propose_fix"}
+    assert not [name for name in tools if re.search("approve|reject|execute|apply", name)]
+
+
+async def test_a_proposal_through_mcp_stays_pending(client):
+    fix = {"action": "shutdown_interface", "device_id": "sw-dist-02", "target": "Gi0/7"}
+    args = {"alarm_id": "ALM-1002", "reason": "loop", **fix}
+    created = await client.call_tool("propose_fix", args)
+    seen = await client.call_tool("get_proposal", {"proposal_id": 1})
+    assert created.structured_content == seen.structured_content
+    assert seen.structured_content["status"] == "pending"
+    alarms = (await client.call_tool("list_alarms", {})).structured_content["result"]
+    assert "ALM-1002" in {a["id"] for a in alarms}
 
 
 async def test_filters_alarms_by_severity(client):
@@ -91,8 +99,12 @@ def test_every_alarm_has_a_known_device_and_root_cause():
         assert alarm.id in GROUND_TRUTH
 
 
-async def test_works_over_stdio_as_a_real_process():
-    params = StdioServerParameters(command=sys.executable, args=["-m", "netops.server"])
+async def test_works_over_stdio_as_a_real_process(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "netops.server"],
+        env={"NETOPS_DB": str(tmp_path / "s.db")},
+    )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool("ping_device", {"device_id": "rtr-core-01"})

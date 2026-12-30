@@ -4,10 +4,12 @@ Each fault scenario has a hidden root cause (`GROUND_TRUTH`). It exists only to 
 the agent later and must never be reachable through the MCP tools.
 """
 
-from dataclasses import dataclass, field
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Severity(StrEnum):
@@ -42,6 +44,30 @@ class CommandResult(BaseModel):
     device_id: str
     command: str
     output: str
+
+
+class ActionKind(StrEnum):
+    SHUTDOWN_INTERFACE = "shutdown_interface"
+    SYNC_BGP_PASSWORD = "sync_bgp_password"
+    RESTART_DEVICE = "restart_device"
+    SEND_TECHNICIAN = "send_technician"
+
+
+class Action(BaseModel):
+    kind: ActionKind
+    device_id: str
+    target: str | None = Field(
+        default=None,
+        description="Interface for shutdown_interface, such as Gi0/1. "
+        "Neighbor device id for sync_bgp_password. Empty for the others.",
+    )
+
+    @property
+    def is_site_visit(self) -> bool:
+        return self.kind is ActionKind.SEND_TECHNICIAN
+
+    def __str__(self) -> str:
+        return " ".join(filter(None, [self.kind, self.device_id, self.target]))
 
 
 class NetworkError(Exception):
@@ -115,6 +141,11 @@ _DEVICES = [
         uplink="rtr-core-01",
         loss=18,
         latency=140.0,
+        show_interfaces=(
+            "Gi0/1 up/up (uplink to rtr-core-01)\n"
+            "Gi0/3 up/up (downlink to office floor 3)\n"
+            "Gi0/7 up/up (access port, no description)"
+        ),
         show_processes_cpu="CPU utilization 5min: 97%  top process: ARP Input",
         show_logging=(
             "%SW_MATM-4-MACFLAP_NOTIF: Host 0000.5e00.5301 flapping between Gi0/3 and Gi0/7\n"
@@ -182,15 +213,31 @@ GROUND_TRUTH = {
 }
 
 
+_LOOP_PORTS = {"Gi0/3", "Gi0/7"}
+_BGP_PEERS = {"rtr-core-01", "rtr-edge-03"}
+
+
 class Network:
-    def __init__(self) -> None:
+    """The network after `applied` actions. Building it twice gives the same state."""
+
+    def __init__(self, applied: Sequence[Action] = ()) -> None:
         self._devices = {device.info.id: device for device in _DEVICES}
+        self._cleared: set[str] = set()
+        for action in applied:
+            self._apply(action)
 
     def alarms(self, severity: Severity | None = None) -> list[Alarm]:
-        return [a for a in _ALARMS if severity is None or a.severity == severity]
+        return [
+            alarm
+            for alarm in _ALARMS
+            if alarm.id not in self._cleared and severity in (None, alarm.severity)
+        ]
 
     def device(self, device_id: str) -> Device:
         return self._get(device_id).info
+
+    def reachable_devices(self) -> set[str]:
+        return {id for id, device in self._devices.items() if device.loss_pct < 100}
 
     def ping(self, device_id: str) -> PingResult:
         device = self._get(device_id)
@@ -212,6 +259,48 @@ class Network:
         if device.loss_pct >= 100:
             raise NetworkError(f"SSH to {device_id} timed out: device unreachable")
         return CommandResult(device_id=device_id, command=command, output=device.outputs[command])
+
+    def validate(self, action: Action) -> None:
+        self._get(action.device_id)
+        if action.kind is ActionKind.SHUTDOWN_INTERFACE:
+            if not re.fullmatch(r"Gi\d+/\d+", action.target or ""):
+                raise NetworkError("shutdown_interface needs an interface such as Gi0/1")
+        elif action.kind is ActionKind.SYNC_BGP_PASSWORD:
+            if not action.target or action.target == action.device_id:
+                raise NetworkError("sync_bgp_password needs the neighbor device id")
+            self._get(action.target)
+        elif action.target:
+            raise NetworkError(f"{action.kind} takes no target")
+
+    def _apply(self, action: Action) -> None:
+        """Actions without a rule here, such as a restart, leave the faults in place."""
+        port = (action.device_id, action.target)
+        if action.kind is ActionKind.SHUTDOWN_INTERFACE and port[0] == "sw-dist-02":
+            if action.target in _LOOP_PORTS:
+                self._cleared.add("ALM-1002")
+                self._change(
+                    "sw-dist-02",
+                    loss_pct=0,
+                    latency_ms=4.0,
+                    show_processes_cpu="CPU utilization 5min: 14%",
+                    show_logging=f"%LINK-5-CHANGED: {action.target} administratively down",
+                )
+            elif action.target == "Gi0/1":
+                self._change("sw-dist-02", loss_pct=100)
+        elif action.kind is ActionKind.SYNC_BGP_PASSWORD and set(port) == _BGP_PEERS:
+            self._cleared.add("ALM-1001")
+            for device_id in _BGP_PEERS:
+                self._change(
+                    device_id,
+                    show_bgp_summary="1 neighbor, state Established, prefixes received",
+                    show_logging="%BGP-5-ADJCHANGE: neighbor Up",
+                )
+
+    def _change(self, device_id: str, **changes) -> None:
+        device = self._get(device_id)
+        outputs = {k.replace("_", " "): v for k, v in changes.items() if k.startswith("show_")}
+        fields = {k: v for k, v in changes.items() if not k.startswith("show_")}
+        self._devices[device_id] = replace(device, outputs=device.outputs | outputs, **fields)
 
     def _get(self, device_id: str) -> SimulatedDevice:
         try:

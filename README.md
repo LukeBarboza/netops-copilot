@@ -3,20 +3,21 @@
 An AI agent that diagnoses network faults the way an on-call engineer does: it reads an alarm,
 checks the devices involved and explains the likely root cause.
 
-> **Status: work in progress.** The simulated network, the MCP server, the agent loop and
-> RAG search are built. The approval flow is not.
+> **Status: work in progress.** The simulated network, the MCP server, the agent loop,
+> RAG search and human approval are built. Measured results are not there yet.
 
 All devices, sites and faults are fictional. No real network or company data is used.
 
 ## What works
 
 - A simulated network with four fault scenarios
-- An MCP server with five read-only tools: `list_alarms`, `get_device`, `ping_device`, `run_diagnostic`
-  and `search_knowledge`
+- An MCP server with read-only tools for diagnostics and knowledge search, plus `propose_fix`
 - An agent that lets Claude choose which tools to call, then returns a structured diagnosis with
   evidence, token usage and cost
 - Hybrid RAG (BM25 + local embeddings) over fictional runbooks and past incidents, with a check that
   every cited source was really retrieved
+- Human approval: the agent proposes a fix, a person approves it, and the outcome comes from checking
+  the network again
 - An allow-list that refuses any command that is not a known diagnostic
 
 ## Run it
@@ -39,11 +40,38 @@ The agent calls the Claude API, which is paid:
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-.venv/bin/netops ALM-1004   # diagnose one alarm
-.venv/bin/netops --all      # run every scenario and score the root cause
+.venv/bin/netops diagnose ALM-1004   # investigate one alarm
+.venv/bin/netops score               # run every scenario and score the root cause
 ```
 
 It uses Claude Opus 5.6 by default. Set `NETOPS_MODEL` to try another model.
+
+### Review a proposed fix
+
+```bash
+.venv/bin/netops proposals   # list proposals, decisions and outcomes
+.venv/bin/netops review 1    # approve or reject one
+```
+
+## How approval works
+
+```mermaid
+flowchart LR
+    A[Agent] -->|diagnose, search| M[MCP server]
+    A -->|propose_fix| M --> P[(Pending proposal)]
+    H[Operator] -->|netops review| P
+    P -->|approved| N[Simulated network]
+    N -->|check again| O[resolved / not resolved / made worse]
+```
+
+- The MCP server has no approval tool, so an agent limited to it cannot approve its own fix.
+- Actions come from a short typed list. The agent cannot send free-form configuration.
+- Only one decision per proposal is accepted, and a proposal is refused once its alarm is gone.
+- Each decision keeps who made it, when, and the outcome.
+
+**Limit:** `netops review` asks for an interactive terminal, which stops accidents but is not a
+security boundary. An agent with shell access on the same machine could still imitate a terminal. A
+real deployment needs approval behind separate credentials.
 
 ## Retrieval results
 
@@ -64,6 +92,6 @@ codes matter more as the knowledge base grows, and that still has to be measured
 1. [x] Simulated network and MCP server
 2. [x] Agent that investigates an alarm using the tools
 3. [x] RAG over runbooks and past incidents
-4. [ ] Remediation proposals that require human approval
+4. [x] Remediation proposals that require human approval
 5. [ ] Evals: root-cause accuracy, cost and latency per alarm
 6. [ ] Alarm ingestion with Kafka, dashboard and Docker Compose
