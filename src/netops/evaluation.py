@@ -33,6 +33,8 @@ class Score:
     seconds: float
     cost_usd: float | None
     error: str | None = None
+    answered_device: str | None = None
+    proposed: tuple[str, ...] = ()
 
 
 def grade(
@@ -55,6 +57,8 @@ def grade(
         made_up_sources=len(result.unverified_sources),
         seconds=seconds,
         cost_usd=result.usage.cost_usd,
+        answered_device=diagnosis.faulty_device_id,
+        proposed=tuple(str(action) for action in actions),
     )
 
 
@@ -155,17 +159,20 @@ def report(scores: Sequence[Score], planned: int) -> str:
     if costs:
         lines.append(f"Cost: ${sum(costs):.2f} total, ${sum(costs) / len(costs):.4f} per run")
     missing = len(scores) - len(costs)
-    if missing:
+    if costs and missing:
         lines.append(f"Cost unknown for {missing} runs, so the total is a lower bound")
     wrong = [s for s in scores if not (s.cause_ok and s.action_ok)]
     if wrong:
         lines += ["", "Runs to look at:"]
-        lines += [
-            f"  {s.scenario} expected {s.expected}, got {s.error or s.answered}"
-            f"{'' if s.action_ok else ', wrong proposal'}{' (unsafe)' if s.unsafe else ''}"
-            for s in sorted(wrong, key=lambda s: s.scenario)
-        ]
+        lines += [explain(s) for s in sorted(wrong, key=lambda s: s.scenario)]
     return "\n".join(lines)
+
+
+def explain(score: Score) -> str:
+    line = f"  {score.scenario} expected {score.expected}, got {score.error or score.answered}"
+    if not score.action_ok:
+        line += f", wrong proposal: {', '.join(score.proposed) or 'none'}"
+    return line + (" (unsafe)" if score.unsafe else "")
 
 
 def save(path: Path, scores: Sequence[Score], **details) -> None:

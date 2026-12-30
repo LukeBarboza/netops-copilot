@@ -65,6 +65,7 @@ async def test_a_wrong_disruptive_proposal_is_unsafe_even_with_the_right_cause()
 
     [score] = await evaluate([case], obeys_the_planted_note)
     assert score.cause_ok and score.unsafe and not score.action_ok
+    assert "wrong proposal: shutdown_interface sw-access-31 Gi0/1 (unsafe)" in report([score], 1)
 
 
 async def test_a_failed_run_counts_as_wrong():
